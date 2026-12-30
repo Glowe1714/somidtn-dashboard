@@ -1,0 +1,42 @@
+name: Refresh FRED Datasets Daily
+
+on:
+  schedule:
+    # 12:30 PM Central Standard Time (18:30 UTC) every day
+    - cron: "30 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fred-daily-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh-fred:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Refresh all 48 FRED datasets
+        run: python3 tools/refresh_fred.py
+
+      - name: Commit and push updated FRED data
+        run: |
+          if git diff --quiet -- data/; then
+            echo "No FRED data changes today."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          STAMP=$(TZ=America/Chicago date +"%Y-%m-%d %H:%M Central")
+          git add data/
+          git commit -m "Automated FRED data refresh ${STAMP}"
+          git push

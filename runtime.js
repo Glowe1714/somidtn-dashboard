@@ -57,14 +57,57 @@
     left.forEach((id) => { S.data[id] = { status: 'error', message: 'unresolved inputs' }; });
   };
 
+  const fmtCentral = (iso) => {
+    const d = new Date(iso);
+    return isNaN(d)
+      ? iso
+      : d.toLocaleString('en-US', {
+          timeZone: 'America/Chicago',
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        }) + ' Central';
+  };
+
   const banner = (m) => {
     const head = document.querySelector('.sm-head');
     if (!head) return;
-    const d = new Date(m.generated_at);
-    const when = isNaN(d) ? m.generated_at : d.toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' Central';
+    const genDate = new Date(m.generated_at);
+    const fredDate = m.fred_refreshed_at ? new Date(m.fred_refreshed_at) : null;
+    const nowMs = Date.now();
+    const STALE_MS = 48 * 60 * 60 * 1000;
+    const genAgeMs = isNaN(genDate) ? 0 : nowMs - genDate.getTime();
+    const fredAgeMs = fredDate && !isNaN(fredDate) ? nowMs - fredDate.getTime() : genAgeMs;
+    const genDays = Math.floor(genAgeMs / 86400000);
+    const genStale = genAgeMs > STALE_MS;
+    const fredFresh = fredDate && !isNaN(fredDate) && fredAgeMs <= STALE_MS;
+
     const n = document.createElement('p');
-    n.className = 'sm-public-note';
-    n.textContent = 'Public copy, updated daily (last update ' + when + '). Compiled by Greg Lowe from public sources; not an official TNECD publication. Sources are named in each section.';
+    n.className = 'sm-public-note' + (genStale ? ' sm-public-note-stale' : '');
+    if (genStale && fredFresh) {
+      n.textContent =
+        'FRED macro & county indicators updated ' +
+        fmtCentral(m.fred_refreshed_at) +
+        '. News, projects & employer feed last synced ' +
+        fmtCentral(m.generated_at) +
+        ' (' +
+        genDays +
+        ' days ago). Compiled by Greg Lowe from public sources; not an official TNECD publication.';
+    } else if (genStale) {
+      n.textContent =
+        'Sync notice: Last data update was ' +
+        fmtCentral(m.generated_at) +
+        ' (' +
+        genDays +
+        ' days ago). Compiled by Greg Lowe from public sources; not an official TNECD publication.';
+    } else {
+      n.textContent =
+        'Public copy, updated daily (last update ' +
+        fmtCentral(m.generated_at) +
+        '). Compiled by Greg Lowe from public sources; not an official TNECD publication. Sources are named in each section.';
+    }
     head.insertAdjacentElement('afterend', n);
   };
 
@@ -77,7 +120,7 @@
     banner(m);
     m.datasets.forEach((d) => { S.data[d.id] = { status: 'loading' }; });
     drawAll();
-    const v = encodeURIComponent(m.generated_at);
+    const v = encodeURIComponent(m.fred_refreshed_at || m.generated_at);
     await Promise.all(m.datasets.map(async (d) => {
       try {
         const r = await fetch('data/' + d.id + '.json?v=' + v);
