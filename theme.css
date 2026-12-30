@@ -26,6 +26,7 @@ body { padding: 16px; max-width: 1400px; margin: 0 auto; box-sizing: border-box;
 a { color: var(--color-accent); }
 .sm-syncbtn { display: none !important; }
 .sm-public-note { margin: 8px 0 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); border-left: 3px solid var(--color-accent); padding: 4px 10px; }
+.sm-public-note-stale { border-left-color: var(--color-warn); color: var(--color-fg); background: rgba(224, 168, 58, 0.12); border-radius: 0 6px 6px 0; padding: 6px 10px; }
 .dash-skeleton { min-height: 1.2em; border-radius: 6px; background: linear-gradient(90deg, var(--color-border-line) 25%, transparent 50%, var(--color-border-line) 75%); background-size: 200% 100%; animation: sk 1.2s linear infinite; color: transparent !important; }
 .sm-chart.dash-skeleton { min-height: 160px; }
 @keyframes sk { from { background-position: 200% 0; } to { background-position: -200% 0; } }
