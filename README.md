@@ -8,7 +8,7 @@ Compiled by Greg Lowe from public sources. **Not an official TNECD publication.*
 ## How it stays current
 - The master copy is a Claude dashboard. Claude scheduled tasks refresh its data every day from BLS, Census, BEA, USDA NASS, TDOE, the Tennessee Department of Tourist Development, EconVitals, FRED and verified news sources.
 - A publishing task copies that data here twice a day (about 7:17 AM and 12:17 PM Central) and pushes it to this repository. GitHub Pages then serves the updated site.
-- FRED series are downloaded from FRED's public CSV files (`fred.stlouisfed.org/graph/fredgraph.csv`).
+- FRED series are refreshed daily by GitHub Actions (`tools/refresh_fred.py`) from the official FRED API, using the `FRED_API_KEY` repository secret. The full site build (`tools/build_site.py`) still uses FRED's public CSV files.
 
 ## What is in this repository
 | Path | What it is |

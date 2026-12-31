@@ -16,6 +16,7 @@ concurrency:
 jobs:
   refresh-fred:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,6 +27,8 @@ jobs:
           python-version: "3.12"
 
       - name: Refresh all 48 FRED datasets
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python3 tools/refresh_fred.py
 
       - name: Commit and push updated FRED data

@@ -1,85 +1,108 @@
 #!/usr/bin/env python3
 """Standalone daily FRED refresher for SoMidTN Dashboard.
 
-Refreshes every `kind: "fred"` dataset listed in `data/manifest.json` directly
-from FRED's public CSV endpoint (`https://fred.stlouisfed.org/graph/fredgraph.csv`)
+Refreshes every `kind: "fred"` dataset listed in `data/manifest.json` from the
+official FRED API (`https://api.stlouisfed.org/fred/series/observations`)
 without touching Claude-managed `kind: "file"` datasets.
+
+Needs the FRED_API_KEY environment variable (a GitHub Actions secret). The key is
+never printed, and it is stripped from any error text before that is logged or saved.
 """
-import csv
 import datetime
-import io
 import json
 import os
-import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
 MANIFEST_PATH = os.path.join(DATA_DIR, "manifest.json")
+API_URL = "https://api.stlouisfed.org/fred/series/observations"
+API_KEY = os.environ.get("FRED_API_KEY", "").strip()
+
+ATTEMPTS = 3
+TIMEOUT_SECONDS = 20
+MAX_CONSECUTIVE_FAILURES = 3  # stop early when FRED is down instead of waiting on every dataset
 
 # Dataset-specific transforms matching tools/build_site.py
 UNITS_BY_ID = {
-    "cpi_yoy": "pc1",
+    "cpi_yoy": "pc1",  # percent change from a year ago, calculated by FRED
 }
 
 
-def fetch_fred_csv(series_id: str, timeout: int = 45) -> str:
-    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-    req = urllib.request.Request(url, headers={"User-Agent": "SoMidTN-Dashboard-Refresher/1.0"})
+class FredKeyError(RuntimeError):
+    """FRED rejected the API key, so no other series can succeed either."""
+
+
+def redact(text) -> str:
+    text = str(text)
+    return text.replace(API_KEY, "[key hidden]") if API_KEY else text
+
+
+def fetch_fred_rows(series_id: str, limit: int, units: str | None = None) -> list[dict]:
+    """Return the newest `limit` observations, newest first."""
+    # A single headline value should be the latest published one, so look back past blanks.
+    skip_blanks = limit == 1 and units == "pc1"
+    params = {
+        "series_id": series_id,
+        "api_key": API_KEY,
+        "file_type": "json",
+        "sort_order": "desc",
+        "limit": 13 if skip_blanks else limit,
+    }
+    if units:
+        params["units"] = units
+    req = urllib.request.Request(
+        API_URL + "?" + urllib.parse.urlencode(params),
+        headers={"User-Agent": "SoMidTN-Dashboard-Refresher/2.0"},
+    )
     last_err = None
-    for attempt in range(3):
+    for attempt in range(ATTEMPTS):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
-            if body.startswith("observation_date"):
-                return body
-            last_err = f"unexpected response header: {body[:60]!r}"
+            with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+                observations = json.load(resp)["observations"]
+            break
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read()).get("error_message", "")
+            except Exception:
+                detail = ""
+            last_err = redact(f"HTTP {exc.code} {detail}".strip())
+            if "api_key" in detail:
+                raise FredKeyError(last_err) from None
+            if exc.code < 500 and exc.code != 429:
+                raise RuntimeError(f"{series_id}: {last_err}") from None
         except Exception as exc:
-            last_err = str(exc)
-        time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"FRED download failed for {series_id}: {last_err}")
+            last_err = redact(f"{type(exc).__name__}: {exc}")
+        if attempt < ATTEMPTS - 1:
+            time.sleep(2 * (attempt + 1))
+    else:
+        raise RuntimeError(f"{series_id}: {last_err}")
 
-
-def parse_fred_rows(csv_text: str, limit: int, units: str | None = None) -> list[dict]:
-    rows = []
-    for row in list(csv.reader(io.StringIO(csv_text)))[1:]:
-        if len(row) < 2:
-            continue
-        v = row[1].strip()
-        rows.append({"date": row[0][:10], "value": None if v in ("", ".") else float(v)})
-
-    if units == "pc1":
-        by_date = {x["date"]: x["value"] for x in rows}
-        out = []
-        for x in rows:
-            y, rest = int(x["date"][:4]), x["date"][5:]
-            base = by_date.get(f"{y - 1}-{rest}")
-            val = (
-                None
-                if x["value"] is None or not base
-                else round((x["value"] / base - 1) * 100, 5)
-            )
-            out.append({"date": x["date"], "value": val})
-        rows = [x for x in out if len(rows) > 12 and x["date"] >= rows[12]["date"]]
-        # Drop trailing None observations when keeping only the latest headline point
-        if limit == 1:
-            non_null = [x for x in rows if x["value"] is not None]
-            if non_null:
-                rows = non_null
-
-    if limit and limit > 0:
-        rows = rows[-limit:]
-    return list(reversed(rows))  # newest first, matching build_site.py
+    rows = [
+        {"date": o["date"], "value": None if o["value"] in ("", ".") else float(o["value"])}
+        for o in observations
+    ]
+    if skip_blanks:
+        rows = [r for r in rows if r["value"] is not None] or rows
+    return rows[:limit]
 
 
 def main() -> int:
+    if not API_KEY:
+        print("::error::FRED_API_KEY is not set. Add it under Settings > Secrets and variables > Actions.")
+        return 1
+
     with open(MANIFEST_PATH, "r", encoding="utf-8") as fh:
         manifest = json.load(fh)
 
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     updated_count = 0
     kept = []
+    failures_in_a_row = 0
+    stopped = None
 
     for entry in manifest.get("datasets", []):
         if entry.get("kind") != "fred":
@@ -96,8 +119,7 @@ def main() -> int:
         limit = len(prev_rows) if prev_rows else 25
         units = UNITS_BY_ID.get(ds_id)
         try:
-            csv_text = fetch_fred_csv(series_id)
-            rows = parse_fred_rows(csv_text, limit=limit, units=units)
+            rows = fetch_fred_rows(series_id, limit=limit, units=units)
             if not rows:
                 raise RuntimeError(f"no observations returned for {series_id}")
             with open(target, "w", encoding="utf-8") as fh:
@@ -107,13 +129,25 @@ def main() -> int:
             entry["updated_by"] = "FRED daily GitHub Action"
             entry.pop("note", None)
             updated_count += 1
+            failures_in_a_row = 0
+        except FredKeyError as exc:
+            stopped = f"FRED rejected the API key: {exc}"
+            break
         except Exception as exc:
-            kept.append(f"{ds_id} ({exc})")
-            entry["note"] = f"kept previous copy: {str(exc)[:120]}"
-        time.sleep(0.25)
+            message = redact(exc)
+            print(f"FAILED {ds_id}: {message}", flush=True)
+            kept.append(ds_id)
+            entry["note"] = f"kept previous copy: {message[:120]}"
+            failures_in_a_row += 1
+            if failures_in_a_row >= MAX_CONSECUTIVE_FAILURES:
+                stopped = f"stopped early after {failures_in_a_row} failures in a row; last: {message}"
+                break
+        time.sleep(0.6)  # stay under FRED's request limit
 
+    if stopped:
+        print(f"::error::{stopped}")
     if updated_count == 0:
-        print("ERROR: 0 FRED datasets refreshed.", file=sys.stderr)
+        print("::error::0 FRED datasets refreshed. Existing data files were left as they were.")
         return 1
 
     manifest["fred_refreshed_at"] = now
@@ -122,7 +156,7 @@ def main() -> int:
 
     print(f"Refreshed {updated_count} FRED datasets at {now}")
     if kept:
-        print("Kept previous copies for: " + "; ".join(kept))
+        print(f"::warning::Kept previous copies for {len(kept)}: " + ", ".join(kept))
     return 0
 
 
